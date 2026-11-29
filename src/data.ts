@@ -150,6 +150,287 @@ export const mockGoldenRecords: GoldenRecord[] = [
   }
 ];
 
+const EMERGENCY_KEYWORDS = [
+  'emergency',
+  'critical',
+  'immediate',
+  'urgent',
+  'collapse',
+  'trapped',
+  'evacuate',
+  'sos',
+  'mayday',
+  'gas leak',
+  'rupture',
+  'fire',
+  'explosion',
+  'flash flood',
+  'mass casualty',
+  'life-threatening',
+];
+
+export const hasEmergencySignal = (value: unknown): boolean => {
+  if (typeof value === 'boolean') return value;
+  if (value === null || value === undefined) return false;
+  const text = String(value).toLowerCase();
+  return EMERGENCY_KEYWORDS.some((kw) => text.includes(kw));
+};
+
+export const isEmergencyReport = (report: Report): boolean => {
+  if (report.isEmergency) return true;
+  if (hasEmergencySignal(report.title) || hasEmergencySignal(report.location)) {
+    return true;
+  }
+  return Object.entries(report.details || {}).some(
+    ([key, val]) =>
+      key.toLowerCase().includes('emergency') ||
+      key.toLowerCase().includes('severity') ||
+      key.toLowerCase().includes('urgency')
+        ? hasEmergencySignal(val)
+        : false
+  );
+};
+
+const normalizeReportType = (rawType: unknown): Report['type'] => {
+  const val = String(rawType || '').toUpperCase();
+  if (val.includes('MISSING') || val.includes('PERSON')) return 'MISSING_PERSON';
+  if (val.includes('RESOURCE') || val.includes('SUPPLY') || val.includes('MEDICAL')) {
+    return 'RESOURCE_REQUEST';
+  }
+  return 'INCIDENT';
+};
+
+const splitCsvLine = (line: string): string[] => {
+  const cells: string[] = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+};
+
+export const parseUploadedDataFile = (
+  fileName: string,
+  content: string,
+  sources: Source[]
+): { reports: Report[]; emergencyCount: number } => {
+  const trimmed = content.trim();
+  if (!trimmed) {
+    return { reports: [], emergencyCount: 0 };
+  }
+
+  const defaultSource = sources[0]?.id || 'SRC_01';
+  const fileIndicatesEmergency = hasEmergencySignal(fileName);
+  const parsedReports: Report[] = [];
+
+  const toReport = (record: Record<string, unknown>, index: number): Report => {
+    const id =
+      String(record.id || record.reportId || '').trim() ||
+      `FILE_${Math.random().toString(36).substring(2, 7).toUpperCase()}_${index + 1}`;
+    const title =
+      String(
+        record.title ||
+          record.incident ||
+          record.event ||
+          record.subject ||
+          record.message ||
+          record.description ||
+          `Imported Record #${index + 1}`
+      ).trim();
+    const location = String(
+      record.location || record.sector || record.area || record.address || 'Unspecified Sector'
+    ).trim();
+    const sourceRaw = String(record.sourceId || record.source || '').trim();
+    const matchedSource =
+      sources.find(
+        (s) =>
+          s.id.toLowerCase() === sourceRaw.toLowerCase() ||
+          s.name.toLowerCase() === sourceRaw.toLowerCase()
+      )?.id || defaultSource;
+
+    const details: Record<string, string | number | boolean> = {
+      importedFrom: fileName,
+    };
+    const skipKeys = new Set([
+      'id',
+      'reportId',
+      'type',
+      'title',
+      'incident',
+      'event',
+      'subject',
+      'location',
+      'sector',
+      'area',
+      'address',
+      'sourceId',
+      'source',
+      'timestamp',
+      'status',
+      'confidence',
+    ]);
+
+    Object.entries(record).forEach(([k, v]) => {
+      if (!skipKeys.has(k) && v !== undefined && v !== null && String(v).trim() !== '') {
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+          details[k] = v;
+        } else {
+          details[k] = JSON.stringify(v);
+        }
+      }
+    });
+
+    const recordEmergency =
+      fileIndicatesEmergency ||
+      hasEmergencySignal(record.isEmergency) ||
+      hasEmergencySignal(record.emergency) ||
+      hasEmergencySignal(record.severity) ||
+      hasEmergencySignal(record.urgency) ||
+      hasEmergencySignal(record.priority) ||
+      hasEmergencySignal(record.level) ||
+      hasEmergencySignal(title) ||
+      hasEmergencySignal(JSON.stringify(record));
+
+    return {
+      id,
+      type: normalizeReportType(record.type || record.category),
+      sourceId: matchedSource,
+      timestamp: record.timestamp ? String(record.timestamp) : new Date().toISOString(),
+      location,
+      title,
+      details,
+      status: 'PENDING',
+      confidence: recordEmergency ? 'HIGH' : 'MEDIUM',
+      potentialDuplicates: [],
+      isEmergency: recordEmergency,
+    };
+  };
+
+  if (fileName.toLowerCase().endsWith('.json') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const json = JSON.parse(trimmed);
+      const items: Record<string, unknown>[] = Array.isArray(json)
+        ? json
+        : Array.isArray(json?.reports)
+        ? json.reports
+        : Array.isArray(json?.data)
+        ? json.data
+        : Array.isArray(json?.records)
+        ? json.records
+        : [json];
+
+      items.forEach((item, idx) => {
+        if (item && typeof item === 'object') {
+          parsedReports.push(toReport(item as Record<string, unknown>, idx));
+        }
+      });
+    } catch {
+      // Fall back to line-based parsing if malformed JSON
+    }
+  }
+
+  if (parsedReports.length === 0 && (fileName.toLowerCase().endsWith('.csv') || trimmed.includes(','))) {
+    const lines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length >= 2) {
+      const headers = splitCsvLine(lines[0]).map((h) => h.replace(/^"|"$/g, '').trim());
+      for (let i = 1; i < lines.length; i++) {
+        const cols = splitCsvLine(lines[i]);
+        const rowObj: Record<string, unknown> = {};
+        headers.forEach((header, idx) => {
+          if (header) {
+            rowObj[header] = cols[idx] ?? '';
+          }
+        });
+        parsedReports.push(toReport(rowObj, i - 1));
+      }
+    }
+  }
+
+  if (parsedReports.length === 0) {
+    const lines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    lines.forEach((line, idx) => {
+      parsedReports.push(
+        toReport(
+          {
+            title: line.slice(0, 120),
+            severity: fileIndicatesEmergency || hasEmergencySignal(line) ? 'Critical' : 'Standard',
+            rawLine: line,
+          },
+          idx
+        )
+      );
+    });
+  }
+
+  const emergencyCount = parsedReports.filter((r) => isEmergencyReport(r)).length;
+  return { reports: parsedReports, emergencyCount };
+};
+
+export const createEmergencyTestReport = (sources: Source[]): Report => {
+  const emergencyTemplates = [
+    {
+      type: 'INCIDENT' as const,
+      title: 'EMERGENCY: Bridge Support Failure & Gas Rupture',
+      location: 'Sector 2, Riverfront Overpass',
+      severity: 'Critical',
+      hazards: 'Active gas leak and structural instability',
+    },
+    {
+      type: 'RESOURCE_REQUEST' as const,
+      title: 'EMERGENCY: Immediate Trauma Evacuation & Blood Supply',
+      location: 'Shelter C, Central Civic Hall',
+      severity: 'Critical',
+      hazards: 'Immediate life-safety medical shortage',
+    },
+    {
+      type: 'MISSING_PERSON' as const,
+      title: 'EMERGENCY: Trapped Civilians in Basement Ward',
+      location: 'Downtown Medical Annex, 5th Ave',
+      severity: 'Critical',
+      hazards: 'Rising water level, immediate extraction needed',
+    },
+  ];
+
+  const tpl = emergencyTemplates[Math.floor(Math.random() * emergencyTemplates.length)];
+  const source = sources[Math.floor(Math.random() * sources.length)];
+  const id = `EMG_${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+
+  return {
+    id,
+    type: tpl.type,
+    sourceId: source.id,
+    timestamp: new Date().toISOString(),
+    location: tpl.location,
+    title: tpl.title,
+    details: {
+      severity: tpl.severity,
+      urgency: 'Immediate',
+      hazards: tpl.hazards,
+      dispatchSource: source.name,
+    },
+    status: 'PENDING',
+    confidence: 'HIGH',
+    potentialDuplicates: [],
+    isEmergency: true,
+  };
+};
+
 export const generateRandomReport = (sources: Source[], currentReports: Report[]): { newReport: Report; updatedExisting?: Report } => {
   const types: Report['type'][] = ['MISSING_PERSON', 'INCIDENT', 'RESOURCE_REQUEST'];
   const locations = ['Sector 4', 'Downtown', 'North High School', 'River Bank', 'Main St.', 'Industrial Park', 'East Harbor', 'Oakland Ridge'];
@@ -188,6 +469,11 @@ export const generateRandomReport = (sources: Source[], currentReports: Report[]
     };
 
     return { newReport, updatedExisting };
+  }
+
+  // Occasionally receive a critical emergency report from the live feed
+  if (Math.random() < 0.14) {
+    return { newReport: createEmergencyTestReport(sources) };
   }
 
   const newReport: Report = {

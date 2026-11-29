@@ -22,6 +22,7 @@ export interface Report {
   confidence: ConfidenceLevel;
   potentialDuplicates?: string[]; // Array of Report IDs
   mergedInto?: string; // ID of the Golden Record
+  isEmergency?: boolean;
 }
 
 export interface GoldenRecord {
@@ -33,4 +34,22 @@ export interface GoldenRecord {
   contributingReports: string[]; // IDs of reports merged into this
   lastUpdated: string;
   resolutionNotes?: string;
+}
+
+export interface EmergencyNotification {
+  id: string;
+  title: string;
+  message: string;
+  sourceLabel: string;
+  timestamp: string;
+  isEmergency: boolean;
+  reportId?: string;
+}
+
+export interface IntakeHistoryPoint {
+  time: string;
+  total: number;
+  emergencies: number;
+  duplicates: number;
+  resolved: number;
 }
