@@ -1,0 +1,6 @@
+{
+  "name": "Disaster Response Data System",
+  "description": "A platform for managing disaster response data, ensuring integrity, and resolving duplicate records from multiple sources.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
