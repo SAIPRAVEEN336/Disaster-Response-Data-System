@@ -20,6 +20,7 @@ import {
   isEmergencyReport,
 } from './data';
 import { Report, GoldenRecord, EmergencyNotification, IntakeHistoryPoint } from './types';
+import { SpeedInsights } from '@vercel/speed-insights/react';
 
 const buildHistorySnapshot = (list: Report[]): IntakeHistoryPoint => ({
   time: new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
@@ -310,6 +311,7 @@ export default function App() {
 
   return (
     <div className="flex h-screen bg-slate-50 font-sans">
+      <SpeedInsights />
       <EmergencyNotifications
         notifications={notifications}
         onDismiss={dismissNotification}
